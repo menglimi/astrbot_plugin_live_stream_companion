@@ -30,8 +30,14 @@ from astrbot.api.event import filter, AstrMessageEvent, MessageChain
 from astrbot.api import logger
 from astrbot.api.message_components import Plain, Record
 from astrbot.api.provider import ProviderRequest
-from astrbot.core.agent.message import AssistantMessageSegment
-from astrbot.core.astr_main_agent import MainAgentBuildConfig, build_main_agent
+from .astrbot_compat import (
+    AssistantMessageSegment,
+    MainAgentBuildConfig,
+    build_main_agent,
+    build_main_agent_config,
+    detach_stateless_conversation_writer,
+    resolve_message_event_result_cls,
+)
 from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
@@ -2248,6 +2254,11 @@ class VTubeStudioPlugin(SubtitleMixin, MouthSyncMixin, Live2DMixin, SoullinkMixi
         )
 
         try:
+            if build_main_agent is None or MainAgentBuildConfig is None:
+                logger.warning(
+                    "[B站直播] 当前 AstrBot 运行时未提供主 Agent 构建接口，回退直接 LLM 回复。"
+                )
+                return False
             synthetic_event = SyntheticBiliLiveWakeEvent(
                 template_event=self._bili_reply_event_template,
                 context=self.context,
@@ -2260,9 +2271,9 @@ class VTubeStudioPlugin(SubtitleMixin, MouthSyncMixin, Live2DMixin, SoullinkMixi
                 "bili_live_events", [event.raw for event in selected]
             )
             cfg = self.context.get_config(umo=session_id)
-            provider_settings = cfg.get("provider_settings", {}) if isinstance(cfg, dict) else {}
-            build_cfg = MainAgentBuildConfig(
-                tool_call_timeout=int(provider_settings.get("tool_call_timeout", 120) or 120),
+            build_cfg = build_main_agent_config(
+                cfg,
+                config_cls=MainAgentBuildConfig,
                 llm_safety_mode=False,
                 streaming_response=False,
             )
@@ -2288,6 +2299,7 @@ class VTubeStudioPlugin(SubtitleMixin, MouthSyncMixin, Live2DMixin, SoullinkMixi
             )
             if not result:
                 return False
+            detach_stateless_conversation_writer(result)
             build_elapsed = time.perf_counter() - t_build
             runner = result.agent_runner
             t_llm = time.perf_counter()
@@ -3003,10 +3015,7 @@ $player.Close()
                 return
 
     def _build_message_result_from_chain(self, chain: list[Any]) -> Any:
-        try:
-            from astrbot.api.event import MessageEventResult
-        except ImportError:
-            from astrbot.core.message.message_event_result import MessageEventResult
+        MessageEventResult = resolve_message_event_result_cls()
         try:
             result = MessageEventResult(chain=chain)
         except TypeError:
