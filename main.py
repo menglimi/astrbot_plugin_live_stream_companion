@@ -5956,7 +5956,7 @@ $player.Close()
         auxiliary_context = await self._build_bili_live_auxiliary_context(events)
         if auxiliary_context:
             prompt += "\n\n" + auxiliary_context
-        req.system_prompt += "\n\n" + prompt + "\n"
+        self._append_dynamic_user_context(req, prompt)
 
     @filter.command("bili_live_start")
     async def cmd_bili_live_start(self, event: AstrMessageEvent, room_id: int = 0):
@@ -6317,7 +6317,7 @@ $player.Close()
                 f"- {entry['tag']}（{entry['name']}）: {desc}；持续时间：{duration_text}；热键ID：{entry['hotkey_id']}"
             )
 
-        req.system_prompt += "\n\n" + "\n".join(lines) + "\n"
+        self._append_dynamic_user_context(req, "\n".join(lines))
 
     def _inject_vts_command_fallback_instruction(
         self, event: AstrMessageEvent, req: ProviderRequest
@@ -6326,12 +6326,13 @@ $player.Close()
         message = re.sub(r"\s+", " ", str(getattr(event, "message_str", "") or "")).strip()
         if not re.fullmatch(r"/?vts_auth", message, flags=re.IGNORECASE):
             return
-        req.system_prompt += (
-            "\n\n## VTS 命令上下文\n"
+        self._append_dynamic_user_context(
+            req,
+            "## VTS 命令上下文\n"
             "当前消息已经在本次 AstrBot 会话中收到，不要声称用户必须去 QQ 或另一个聊天窗口重复发送。"
             "如果系统没有返回‘正在向 VTube Studio 申请认证 Token’的命令处理提示，"
             "请如实说明 `/vts_auth` 没有被插件命令处理器接管，并建议用户重载或重启 AstrBot 后重试；"
-            "不要假装已经申请 Token，也不要把当前会话说成‘不是 QQ’。\n"
+            "不要假装已经申请 Token，也不要把当前会话说成‘不是 QQ’。",
         )
 
     @filter.on_llm_response(priority=2000)
