@@ -920,5 +920,94 @@ class SoullinkIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await client.disconnect()
 
 
+class KVCacheDynamicInjectionTests(unittest.IsolatedAsyncioTestCase):
+    def _plugin(self, **config):
+        plugin = object.__new__(VTubeStudioPlugin)
+        plugin.config = config
+        plugin._bili_events = deque()
+        plugin._bili_live_client = None
+        plugin._bili_live_task = None
+        plugin._soullink_tasks = set()
+        plugin._soullink_last_vts_parameters = []
+        return plugin
+
+    @staticmethod
+    def _part_text(part) -> str:
+        return part["text"] if isinstance(part, dict) else str(getattr(part, "text", ""))
+
+    @staticmethod
+    def _is_temp(part) -> bool:
+        return bool(part.get("_no_save")) if isinstance(part, dict) else bool(getattr(part, "_no_save", False))
+
+    async def test_bili_live_context_uses_temp_user_part_and_preserves_system_prompt(self):
+        plugin = self._plugin(bilibili_enabled=True, bili_live_inject_event_types=["danmaku", "gift"])
+        plugin._is_bili_live_enabled = lambda: True
+        plugin._is_bili_live_running = lambda: True
+        plugin._bili_events.append(LiveDanmakuEvent("danmaku", "观众A", "主播晚上好"))
+        plugin._bili_events.append(LiveDanmakuEvent("gift", "观众B", "小花花", amount=10))
+
+        async def _aux(_events):
+            return "直播间辅助信息：正在玩音游"
+
+        plugin._build_bili_live_auxiliary_context = _aux
+        req = SimpleNamespace(system_prompt="STATIC_PREFIX", extra_user_content_parts=[])
+
+        await plugin._inject_bili_live_context(SimpleNamespace(), req)
+
+        self.assertEqual(req.system_prompt, "STATIC_PREFIX")
+        self.assertEqual(len(req.extra_user_content_parts), 1)
+        part = req.extra_user_content_parts[0]
+        self.assertTrue(self._is_temp(part))
+        self.assertIn("B站直播间实时信息", self._part_text(part))
+        self.assertIn("主播晚上好", self._part_text(part))
+        self.assertIn("直播间辅助信息", self._part_text(part))
+
+    def test_vts_fallback_uses_temp_user_part_while_soullink_stays_byte_stable_in_system_prompt(self):
+        plugin = self._plugin(soullink_enabled=True, soullink_prompt_intent_enabled=True)
+        req_turn1 = SimpleNamespace(system_prompt="STATIC_PREFIX", extra_user_content_parts=[])
+        req_turn2 = SimpleNamespace(system_prompt="STATIC_PREFIX", extra_user_content_parts=[])
+
+        plugin._inject_vts_command_fallback_instruction(SimpleNamespace(message_str="/vts_auth"), req_turn1)
+        plugin._inject_soullink_prompt_instruction(req_turn1)
+        # Idempotent if invoked more than once on the same request
+        plugin._inject_soullink_prompt_instruction(req_turn1)
+        plugin._inject_soullink_prompt_instruction(req_turn2)
+
+        # Static Soullink protocol stays in system_prompt with 100% byte stability across turns (0 KV-Cache break)
+        self.assertIn("STATIC_PREFIX", req_turn1.system_prompt)
+        self.assertIn("## Soullink 实时表演", req_turn1.system_prompt)
+        self.assertEqual(req_turn1.system_prompt.count("## Soullink 实时表演"), 1)
+        self.assertEqual(req_turn1.system_prompt, req_turn2.system_prompt)
+        self.assertEqual(len(req_turn2.extra_user_content_parts), 0)
+
+        # Transient /vts_auth command fallback stays in temp extra_user_content_parts
+        self.assertEqual(len(req_turn1.extra_user_content_parts), 1)
+        self.assertTrue(self._is_temp(req_turn1.extra_user_content_parts[0]))
+        self.assertIn("VTS 命令上下文", self._part_text(req_turn1.extra_user_content_parts[0]))
+        self.assertNotIn("VTS 命令上下文", req_turn1.system_prompt)
+
+    async def test_on_llm_request_l2d_hotkeys_use_temp_user_part(self):
+        plugin = self._plugin(autonomous_l2d_enabled=True, l2d_max_tags_per_reply=2, soullink_enabled=False)
+        plugin._is_bili_live_enabled = lambda: False
+        plugin._get_l2d_entries = lambda: [
+            {"tag": "smile", "name": "微笑", "description": "开心笑", "duration": 3, "hotkey_id": "hk-1"}
+        ]
+
+        async def _connected():
+            return True
+
+        plugin._check_and_reconnect = _connected
+        req = SimpleNamespace(system_prompt="STATIC_PREFIX", extra_user_content_parts=[])
+
+        await plugin.on_llm_request(SimpleNamespace(message_str="你好"), req)
+
+        self.assertEqual(req.system_prompt, "STATIC_PREFIX")
+        self.assertEqual(len(req.extra_user_content_parts), 1)
+        part = req.extra_user_content_parts[0]
+        self.assertTrue(self._is_temp(part))
+        self.assertIn("Live2D 表情控制", self._part_text(part))
+        self.assertIn("hk-1", self._part_text(part))
+
+
 if __name__ == "__main__":
     unittest.main()
