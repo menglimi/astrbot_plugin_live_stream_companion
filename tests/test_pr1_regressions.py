@@ -962,18 +962,29 @@ class KVCacheDynamicInjectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("主播晚上好", self._part_text(part))
         self.assertIn("直播间辅助信息", self._part_text(part))
 
-    def test_vts_fallback_and_soullink_preserve_system_prompt_when_parts_available(self):
+    def test_vts_fallback_uses_temp_user_part_while_soullink_stays_byte_stable_in_system_prompt(self):
         plugin = self._plugin(soullink_enabled=True, soullink_prompt_intent_enabled=True)
-        req = SimpleNamespace(system_prompt="STATIC_PREFIX", extra_user_content_parts=[])
+        req_turn1 = SimpleNamespace(system_prompt="STATIC_PREFIX", extra_user_content_parts=[])
+        req_turn2 = SimpleNamespace(system_prompt="STATIC_PREFIX", extra_user_content_parts=[])
 
-        plugin._inject_vts_command_fallback_instruction(SimpleNamespace(message_str="/vts_auth"), req)
-        plugin._inject_soullink_prompt_instruction(req)
+        plugin._inject_vts_command_fallback_instruction(SimpleNamespace(message_str="/vts_auth"), req_turn1)
+        plugin._inject_soullink_prompt_instruction(req_turn1)
+        # Idempotent if invoked more than once on the same request
+        plugin._inject_soullink_prompt_instruction(req_turn1)
+        plugin._inject_soullink_prompt_instruction(req_turn2)
 
-        self.assertEqual(req.system_prompt, "STATIC_PREFIX")
-        self.assertEqual(len(req.extra_user_content_parts), 2)
-        self.assertTrue(all(self._is_temp(p) for p in req.extra_user_content_parts))
-        self.assertIn("VTS 命令上下文", self._part_text(req.extra_user_content_parts[0]))
-        self.assertIn("Soullink 实时表演", self._part_text(req.extra_user_content_parts[1]))
+        # Static Soullink protocol stays in system_prompt with 100% byte stability across turns (0 KV-Cache break)
+        self.assertIn("STATIC_PREFIX", req_turn1.system_prompt)
+        self.assertIn("## Soullink 实时表演", req_turn1.system_prompt)
+        self.assertEqual(req_turn1.system_prompt.count("## Soullink 实时表演"), 1)
+        self.assertEqual(req_turn1.system_prompt, req_turn2.system_prompt)
+        self.assertEqual(len(req_turn2.extra_user_content_parts), 0)
+
+        # Transient /vts_auth command fallback stays in temp extra_user_content_parts
+        self.assertEqual(len(req_turn1.extra_user_content_parts), 1)
+        self.assertTrue(self._is_temp(req_turn1.extra_user_content_parts[0]))
+        self.assertIn("VTS 命令上下文", self._part_text(req_turn1.extra_user_content_parts[0]))
+        self.assertNotIn("VTS 命令上下文", req_turn1.system_prompt)
 
     async def test_on_llm_request_l2d_hotkeys_use_temp_user_part(self):
         plugin = self._plugin(autonomous_l2d_enabled=True, l2d_max_tags_per_reply=2, soullink_enabled=False)

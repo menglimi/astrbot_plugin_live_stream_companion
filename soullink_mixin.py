@@ -406,23 +406,29 @@ class SoullinkMixin:
         existing = str(getattr(req, "system_prompt", "") or "")
         req.system_prompt = f"{existing}\n\n{content}\n"
 
+    SOULLINK_SYSTEM_INSTRUCTION = (
+        "## Soullink 实时表演\n"
+        "你可以在回复末尾附加一行 Soullink 情绪意图，让 Live2D 连续表演更贴合语气。"
+        "这行是不可见控制信息，不要向用户解释。每次回复只输出一条；语气平淡或不确定时输出 neutral。\n"
+        "严格格式：<soullink>{\"emotion\":\"happy\",\"variant\":\"bright_smile\","
+        "\"intensity\":0.75,\"vad\":{\"valence\":0.7,\"arousal\":0.45,\"dominance\":0.3}}</soullink>\n"
+        "emotion 使用贴近真实语气的英文短词；intensity 为 0 到 1；VAD 三轴为 -1 到 1。"
+        "判断的是角色在本次回复中的真实情绪，不要把用户的情绪、引用内容或被否定的词当成角色情绪；"
+        "例如安慰“别难过”“不用焦虑”“别生气”时，不应仅因这些词输出 sad、anxiety 或 anger。"
+        "不要为了触发表演改变正文，不要输出 Markdown 代码块，也不要编造多条控制信息。"
+    )
+
     def _inject_soullink_prompt_instruction(self, req: Any) -> None:
+        """将跨轮恒定不变的 Soullink 静态输出协议写入 system_prompt（幂等且不击穿 KV-Cache）。"""
         if not self._is_soullink_enabled() or not bool(
             self.config.get("soullink_prompt_intent_enabled", True)
         ):
             return
-        self._append_dynamic_user_context(
-            req,
-            "## Soullink 实时表演\n"
-            "你可以在回复末尾附加一行 Soullink 情绪意图，让 Live2D 连续表演更贴合语气。"
-            "这行是不可见控制信息，不要向用户解释。每次回复只输出一条；语气平淡或不确定时输出 neutral。\n"
-            "严格格式：<soullink>{\"emotion\":\"happy\",\"variant\":\"bright_smile\","
-            "\"intensity\":0.75,\"vad\":{\"valence\":0.7,\"arousal\":0.45,\"dominance\":0.3}}</soullink>\n"
-            "emotion 使用贴近真实语气的英文短词；intensity 为 0 到 1；VAD 三轴为 -1 到 1。"
-            "判断的是角色在本次回复中的真实情绪，不要把用户的情绪、引用内容或被否定的词当成角色情绪；"
-            "例如安慰“别难过”“不用焦虑”“别生气”时，不应仅因这些词输出 sad、anxiety 或 anger。"
-            "不要为了触发表演改变正文，不要输出 Markdown 代码块，也不要编造多条控制信息。",
-        )
+        existing = str(getattr(req, "system_prompt", "") or "")
+        if "## Soullink 实时表演" in existing:
+            return
+        sep = "\n\n" if existing else ""
+        req.system_prompt = f"{existing}{sep}{self.SOULLINK_SYSTEM_INSTRUCTION}\n"
 
     def _parse_soullink_intent(self, text: str) -> tuple[dict[str, Any] | None, str]:
         match = SOULLINK_TAG_PATTERN.search(text or "")
